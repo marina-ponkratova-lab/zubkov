@@ -1,189 +1,226 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
-import requests
+import random
 import json
 import os
 
 # --- 1. Конфигурация и работа с данными (JSON) ---
-DATA_FILE = "data/favorites.json"
-GITHUB_API_URL = "https://api.github.com/search/users"
+DATA_DIR = "data"
+DATA_FILE = os.path.join(DATA_DIR, "history.json")
 
-def load_favorites():
-    """Загружает избранных пользователей из файла JSON."""
-    if not os.path.exists(DATA_FILE):
-        return []
+def ensure_data_dir_exists():
+    """Создает каталог 'data', если его нет на диске."""
+    if not os.path.exists(DATA_DIR):
+        os.makedirs(DATA_DIR)
+        # Создаем пустой файл истории, чтобы избежать ошибок при чтении
+        with open(DATA_FILE, "w") as f:
+            json.dump([], f)
+
+def load_history():
+    """Загружает историю сгенерированных задач из файла JSON."""
+    ensure_data_dir_exists()
     try:
         with open(DATA_FILE, "r") as file:
             return json.load(file)
     except (json.JSONDecodeError, FileNotFoundError):
         return []
 
-def save_favorites(favorites_list):
-    """Сохраняет список избранных пользователей в файл JSON."""
+def save_history(history_list):
+    """Сохраняет историю задач в файл JSON."""
+    ensure_data_dir_exists()
     with open(DATA_FILE, "w") as file:
-        json.dump(favorites_list, file, indent=4)
+        json.dump(history_list, file, indent=4)
 
 
-# --- 2. Логика работы с API ---
-def search_github_users(query):
-    """
-    Выполняет поиск пользователей через GitHub API.
-    Возвращает список словарей с данными о пользователях.
-    """
-    try:
-        params = {"q": query}
-        headers = {"Accept": "application/vnd.github.v3+json"}
-        response = requests.get(GITHUB_API_URL, params=params, headers=headers)
-        response.raise_for_status()  # Проверка на ошибки HTTP (404, 500)
-        
-        data = response.json()
-        return [
-            {
-                "login": item["login"],
-                "id": item["id"],
-                "html_url": item["html_url"],
-                "avatar_url": item["avatar_url"],
-            }
-            for item in data.get("items", [])
-        ]
-    except requests.exceptions.RequestException as e:
-        messagebox.showerror(
-            "Ошибка сети", f"Не удалось подключиться к GitHub:\n{str(e)}"
-        )
-        return []
-
-
-# --- 3. Логика GUI ---
+# --- 2. Логика приложения (Класс App) ---
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("GitHub User Finder")
-        self.geometry("900x600")
+        self.title("Random Task Generator")
+        self.geometry("600x500")
         self.resizable(False, False)
-        self.configure(bg="#f0f0f0")
+        self.configure(bg="#f0f8ff") # Светло-голубой фон
+
+        # Инициализация данных
+        self.default_tasks = {
+            "Учёба": ["Прочитать статью", "Решить 5 задач", "Посмотреть лекцию"],
+            "Спорт": ["Сделать зарядку", "Пробежать 1 км", "Посетить спортзал"],
+            "Работа": ["Написать отчет", "Провести созвон", "Разобрать почту"]
+        }
         
-        self.favorites = load_favorites()
+        self.all_tasks = [task for tasks in self.default_tasks.values() for task in tasks]
+        
+        self.history = load_history()
         
         self.create_widgets()
-        self.update_favs_list()
+        self.update_history_display()
 
     def create_widgets(self):
-        # --- Верхний фрейм: Поиск ---
-        frame_search = tk.Frame(self, bg="#f0f0f0")
-        frame_search.pack(pady=15, fill="x", padx=20)
+        # --- Верхний фрейм: Фильтр и Генерация ---
+        top_frame = tk.Frame(self, bg="#f0f8ff")
+        top_frame.pack(pady=10, fill="x", padx=20)
 
-        tk.Label(frame_search, text="Поиск:", font=("Arial", 12), bg="#f0f0f0").pack(
-            side="left"
+        # Фильтр по типу задачи
+        tk.Label(top_frame, text="Категория:", bg="#f0f8ff").pack(side="left")
+        
+        self.filter_var = tk.StringVar(value="Все")
+        filter_options = ["Все"] + list(self.default_tasks.keys())
+        
+        self.filter_dropdown = ttk.Combobox(
+            top_frame, 
+            textvariable=self.filter_var, 
+            values=filter_options, 
+            state="readonly",
+            width=15,
+            font=("Arial", 10)
         )
-        self.entry_search = tk.Entry(frame_search, font=("Arial", 12), width=30)
-        self.entry_search.pack(side="left", ipadx=5, ipady=3)
-        self.entry_search.focus_set() # Ставим курсор в поле при запуске
+        self.filter_dropdown.pack(side="left", padx=5)
 
-        btn_search = tk.Button(
-            frame_search,
-            text="Найти",
-            command=self.on_search,
+        # Кнопка Генерации
+        btn_generate = tk.Button(
+            top_frame,
+            text="Сгенерировать задачу",
+            command=self.generate_task,
             bg="#4CAF50",
             fg="white",
+            font=("Arial", 10),
+            width=20,
         )
-        btn_search.pack(side="left", padx=10)
+        btn_generate.pack(side="left", padx=20)
 
-        # --- Основной фрейм: Результаты и Избранное ---
-        main_pane = tk.PanedWindow(self, orient=tk.HORIZONTAL, bg="#e0e0e0", sashwidth=5)
-        main_pane.pack(padx=20, pady=10, fill="both", expand=True)
 
-        # Левая часть: Результаты поиска (Treeview)
-        frame_results = tk.Frame(main_pane, bg="white")
-        main_pane.add(frame_results)
-
-        # Treeview для отображения списка с аватарами и кнопками
-        self.tree = ttk.Treeview(
-            frame_results,
-            columns=("login", "url"),
-            show="headings",
-            height=25,
+        # --- Центральный фрейм: Текущая задача ---
+        task_frame = tk.Frame(self, bg="#f0f8ff")
+        task_frame.pack(pady=15, fill="x", padx=20)
+        
+        tk.Label(task_frame, text="Ваша задача:", font=("Arial", 12, 'bold'), bg="#f0f8ff").pack()
+        self.current_task_label = tk.Label(
+            task_frame,
+            text="Нажмите кнопку, чтобы начать",
+            font=("Arial", 14),
+            wraplength=300,
+            bg="#e0f7fa",
+            relief="solid",
+            width=40,
+            height=3
         )
-        self.tree.heading("login", text="Логин")
-        self.tree.heading("url", text="Профиль")
-        self.tree.column("login", width=250)
-        self.tree.column("url", width=0)  # Скрываем колонку с URL
+        self.current_task_label.pack(pady=10)
 
-        # Настройка тэгов для кнопок (чтобы они не портили вид дерева)
-        style = ttk.Style(self)
-        style.configure("Treeview", rowheight=40) 
 
-        self.tree.pack(fill="both", expand=True)
+        # --- Нижний фрейм: История и Добавление задачи ---
+        bottom_frame = tk.Frame(self, bg="#f0f8ff")
+        bottom_frame.pack(pady=10, fill="both", expand=True, padx=20)
 
-        # Правая часть: Избранное (Listbox)
-        frame_favs = tk.Frame(main_pane, bg="white")
-        main_pane.add(frame_favs)
+        # Левая часть: История задач
+        history_frame = tk.LabelFrame(bottom_frame, text="История задач", bg="#f0f8ff")
+        history_frame.pack(side="left", fill="both", expand=True)
+        
+        self.history_listbox = tk.Listbox(
+            history_frame,
+            font=("Arial", 10),
+            height=12,
+            bg="white"
+        )
+        self.history_listbox.pack(fill="both", expand=True)
+        
+        btn_save_history = tk.Button(
+            history_frame,
+            text="Сохранить историю",
+            command=lambda: save_history(self.history),
+            bg="#FF9800",
+            fg="white"
+        )
+        btn_save_history.pack(pady=5)
 
-        tk.Label(frame_favs, text="Избранное:", font=("Arial", 12)).pack(pady=5)
-        self.listbox_favs = tk.Listbox(frame_favs, font=("Arial", 11), height=25)
-        self.listbox_favs.pack(fill="both", expand=True)
 
-    def on_search(self):
-        """Обработчик нажатия кнопки 'Найти'."""
-        query = self.entry_search.get().strip()
+        # Правая часть: Добавление новой задачи
+        add_frame = tk.LabelFrame(bottom_frame, text="Добавить свою задачу", bg="#f0f8ff")
+        add_frame.pack(side="right", fill="y")
+        
+        tk.Label(add_frame, text="Задача:", bg="#f0f8ff").pack(pady=5)
+        self.new_task_entry = tk.Entry(add_frame, font=("Arial", 10), width=25)
+        self.new_task_entry.pack(pady=5)
+        
+        tk.Label(add_frame, text="Категория:", bg="#f0f8ff").pack()
+        self.category_var = tk.StringVar(value="Учёба")
+        category_options = list(self.default_tasks.keys())
+        
+        self.category_dropdown = ttk.Combobox(
+            add_frame, 
+            textvariable=self.category_var, 
+            values=category_options, 
+            state="readonly",
+            width=23,
+            font=("Arial", 10)
+        )
+        self.category_dropdown.pack(pady=5)
+        
+        btn_add_task = tk.Button(
+            add_frame,
+            text="Добавить в список",
+            command=self.add_custom_task,
+            bg="#2196F3",
+            fg="white"
+        )
+        btn_add_task.pack(pady=15)
 
-        # --- Валидация ввода (Критерий 5) ---
-        if not query:
-            messagebox.showwarning("Ошибка", "Поле поиска не должно быть пустым!")
-            return
-
-        users = search_github_users(query)
-
-        # Очищаем дерево перед вставкой новых данных
-        for i in self.tree.get_children():
-            self.tree.delete(i)
+    def generate_task(self):
+        """Генерирует случайную задачу на основе выбранного фильтра."""
+        selected_filter = self.filter_var.get()
+        
+        if selected_filter == "Все":
+            task_pool = self.all_tasks
+        else:
+            task_pool = self.default_tasks.get(selected_filter, [])
             
-        if not users:
-            messagebox.showinfo("Результат", "Пользователи не найдены.")
+        if not task_pool:
+            messagebox.showwarning("Нет задач", f"В категории '{selected_filter}' нет доступных задач.")
             return
 
-        for user in users:
-            # Вставляем строку. Значение 'url' нужно для открытия профиля.
-            self.tree.insert(
-                "",
-                "end",
-                values=(user["login"], user["html_url"]),
-                tags=(user["id"],),
-            )
+        task = random.choice(task_pool)
         
-        # Добавляем кнопки "В избранное" в интерфейс Treeview
-        for child in self.tree.get_children():
-            item_id = self.tree.item(child)["tags"][0]
-            frame = tk.Frame(self.tree, height=40) 
-            btn_fav = tk.Button(
-                frame,
-                text="В избранное",
-                bg="#2196F3",
-                fg="white",
-                command=lambda uid=item_id: self.add_to_favs(uid),
-                width=15,
-                height=1,
-                font=("Arial", 9),
-            )
-            btn_fav.pack()
-            self.tree.create_window(0, 0, window=frame, anchor="w")
+        # Отображение текущей задачи
+        self.current_task_label.config(text=task)
         
-    def add_to_favs(self, user_id):
-        """Добавляет пользователя в избранное по его ID."""
-        # Находим пользователя в дереве по ID
-        for child in self.tree.get_children():
-            if str(self.tree.item(child)["tags"][0]) == str(user_id):
-                login = self.tree.item(child)["values"][0]
-                url = self.tree.item(child)["values"][1]
-                
-                user_data = {"login": login, "html_url": url}
-                
-                if user_data not in self.favorites:
-                    self.favorites.append(user_data)
-                    save_favorites(self.favorites)
-                    messagebox.showinfo("Успех", f"Пользователь {login} добавлен в избранное.")
-                    self.update_favs_list()
-                else:
-                    messagebox.showwarning("Дубликат", "Пользователь уже в избранном.")
-                break
+        # Добавление в историю
+        self.history.append(task)
+        self.update_history_display()
 
-    def update_fav
+    def update_history_display(self):
+        """Обновляет виджет Listbox с историей задач."""
+        self.history_listbox.delete(0, tk.END) # Очищаем список
+        
+        if not self.history:
+            return
+            
+        for task in reversed(self.history): # Показываем последние задачи сверху
+            self.history_listbox.insert(0, task)
+
+    def add_custom_task(self):
+        """Добавляет новую задачу, введенную пользователем."""
+        task_text = self.new_task_entry.get().strip()
+        
+        # Валидация ввода (не пустая строка)
+        if not task_text:
+            messagebox.showwarning("Ошибка ввода", "Поле задачи не должно быть пустым!")
+            return
+
+        category = self.category_var.get()
+        
+        # Добавление в словарь и общий список
+        if category not in self.default_tasks:
+            self.default_tasks[category] = []
+            
+        self.default_tasks[category].append(task_text)
+        self.all_tasks.append(task_text)
+        
+        messagebox.showinfo("Успех", f"Задача '{task_text}' добавлена в категорию '{category}'.")
+        
+        # Очистка полей ввода
+        self.new_task_entry.delete(0, tk.END)
+
+
+# --- 3. Точка входа ---
+if __name__ == '__main__':
+    app = App()
+    app.mainloop()
