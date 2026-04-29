@@ -164,3 +164,26 @@ class App(tk.Tk):
                 height=1,
                 font=("Arial", 9),
             )
+            btn_fav.pack()
+            self.tree.create_window(0, 0, window=frame, anchor="w")
+        
+    def add_to_favs(self, user_id):
+        """Добавляет пользователя в избранное по его ID."""
+        # Находим пользователя в дереве по ID
+        for child in self.tree.get_children():
+            if str(self.tree.item(child)["tags"][0]) == str(user_id):
+                login = self.tree.item(child)["values"][0]
+                url = self.tree.item(child)["values"][1]
+                
+                user_data = {"login": login, "html_url": url}
+                
+                if user_data not in self.favorites:
+                    self.favorites.append(user_data)
+                    save_favorites(self.favorites)
+                    messagebox.showinfo("Успех", f"Пользователь {login} добавлен в избранное.")
+                    self.update_favs_list()
+                else:
+                    messagebox.showwarning("Дубликат", "Пользователь уже в избранном.")
+                break
+
+    def update_fav
